@@ -8,12 +8,6 @@ package co.aospa.dolby
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.media.AudioDeviceCallback
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
-import android.media.AudioManager.AudioPlaybackCallback
-import android.media.AudioPlaybackConfiguration
-import android.os.Handler
 import android.util.Log
 import androidx.preference.PreferenceManager
 import co.aospa.dolby.DolbyConstants.Companion.dlog
@@ -21,62 +15,17 @@ import co.aospa.dolby.DolbyConstants.DsParam
 
 internal class DolbyController private constructor(private val context: Context) {
     private var dolbyEffect = DolbyAudioEffect(EFFECT_PRIORITY, audioSession = 0)
-    private val audioManager = context.getSystemService(AudioManager::class.java)!!
-    private val handler = Handler(context.mainLooper)
     private val stereoWideningSupported =
         context.getResources().getBoolean(R.bool.dolby_stereo_widening_supported)
     private val volumeLevelerSupported =
         context.getResources().getBoolean(R.bool.dolby_volume_leveler_supported)
 
-    // Restore current profile on every media session
-    private val playbackCallback =
-        object : AudioPlaybackCallback() {
-            override fun onPlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
-                val isPlaying =
-                    configs.any {
-                        it.playerState == AudioPlaybackConfiguration.PLAYER_STATE_STARTED
-                    }
-                dlog(TAG, "onPlaybackConfigChanged: isPlaying=$isPlaying")
-                if (isPlaying) setCurrentProfile()
-            }
-        }
-
-    // Restore current profile on audio device change
-    private val audioDeviceCallback =
-        object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
-                dlog(TAG, "onAudioDevicesAdded")
-                setCurrentProfile()
-            }
-
-            override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
-                dlog(TAG, "onAudioDevicesRemoved")
-                setCurrentProfile()
-            }
-        }
-
-    private var registerCallbacks = false
-        set(value) {
-            if (field == value) return
-            field = value
-            dlog(TAG, "setRegisterCallbacks($value)")
-            if (value) {
-                audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
-                audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler)
-            } else {
-                audioManager.unregisterAudioPlaybackCallback(playbackCallback)
-                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
-            }
-        }
-
     var dsOn: Boolean
         get() = dolbyEffect.dsOn.also { dlog(TAG, "getDsOn: $it") }
-        set(value) {
+        private set(value) {
             dlog(TAG, "setDsOn: $value")
             checkEffect()
             dolbyEffect.dsOn = value
-            registerCallbacks = value
-            if (value) setCurrentProfile()
         }
 
     var profile: Int
@@ -108,23 +57,10 @@ internal class DolbyController private constructor(private val context: Context)
                 restoreSettings(profile)
             }
 
-        // Finally restore the current profile.
-        setCurrentProfile()
-    }
-
-    fun applySavedState() {
-        dlog(TAG, "applySavedState")
-        checkEffect()
-        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-        dsOn = prefs.getBoolean(DolbyConstants.PREF_ENABLE, true)
-        if (dsOn) setCurrentProfile()
-    }
-
-    fun setDolbyEnabled(enabled: Boolean) {
-        dlog(TAG, "setDolbyEnabled: $enabled")
-        checkEffect()
-        dsOn = enabled
-        setDsOnAndPersist(enabled)
+        if (prefs.getBoolean(DolbyConstants.PREF_ENABLE, true)) {
+            restoreCurrentProfile()
+            DolbyEffectService.start(context)
+        }
     }
 
     fun getDolbyEnabled(): Boolean = dsOn
@@ -217,6 +153,8 @@ internal class DolbyController private constructor(private val context: Context)
             Log.w(TAG, "lost control, recreating effect")
             dolbyEffect.release()
             dolbyEffect = DolbyAudioEffect(EFFECT_PRIORITY, audioSession = 0)
+            dolbyEffect.dsOn = PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean(DolbyConstants.PREF_ENABLE, true)
         }
     }
 
@@ -227,8 +165,12 @@ internal class DolbyController private constructor(private val context: Context)
             else -> defaultValue
         }
 
-    private fun setCurrentProfile() {
-        dlog(TAG, "setCurrentProfile")
+    fun restoreEnabledEffect() {
+        dsOn = true
+    }
+
+    fun restoreCurrentProfile() {
+        dlog(TAG, "restoreCurrentProfile")
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         profile = prefs.getString(DolbyConstants.PREF_PROFILE, "0" /*dynamic*/)!!.toInt()
     }
@@ -239,6 +181,12 @@ internal class DolbyController private constructor(private val context: Context)
             .edit()
             .putBoolean(DolbyConstants.PREF_ENABLE, dsOn)
             .apply()
+        if (dsOn) {
+            restoreCurrentProfile()
+            DolbyEffectService.start(context)
+        } else {
+            DolbyEffectService.stop(context)
+        }
     }
 
     fun getProfileName(): String? {

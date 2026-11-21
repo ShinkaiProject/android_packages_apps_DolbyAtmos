@@ -73,7 +73,11 @@ internal class DeviceStateManager(private val context: Context) {
         dlog(TAG, "Snapshot saved for device=$deviceKey profile=$profile v=$SNAPSHOT_VERSION")
     }
 
-    fun restoreSnapshot(deviceKey: String, controller: DolbyController): Boolean {
+    fun restoreSnapshot(
+        deviceKey: String,
+        controller: DolbyController,
+        restoreEnabled: Boolean = true,
+    ): Boolean {
         val prefs = getDevicePrefs(deviceKey)
 
         if (!prefs.contains(KEY_VERSION)) {
@@ -96,7 +100,7 @@ internal class DeviceStateManager(private val context: Context) {
             val enabled = prefs.getBoolean(KEY_DOLBY_ENABLED, true)
             val profile = prefs.getInt(KEY_PROFILE, 0)
 
-            controller.setDolbyEnabled(enabled)
+            if (restoreEnabled && !enabled) controller.setDsOnAndPersist(false)
             controller.setCurrentProfilePersist(profile)
 
             prefs.getString(KEY_EQ_GAINS, null)?.let { gains ->

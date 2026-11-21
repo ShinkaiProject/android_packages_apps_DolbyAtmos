@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.IBinder
 import androidx.preference.PreferenceManager
 import co.aospa.dolby.DolbyConstants.Companion.PREF_DEVICE_STATE_MEMORY
+import co.aospa.dolby.DolbyConstants.Companion.PREF_ENABLE
 import co.aospa.dolby.DolbyConstants.Companion.dlog
 
 class DolbyEffectService : Service() {
@@ -25,11 +26,13 @@ class DolbyEffectService : Service() {
     private val controller by lazy { DolbyController.getInstance(this) }
     private val deviceStateManager by lazy { DeviceStateManager(this) }
     private var previousActiveDevice: AudioDeviceInfo? = null
+    private var callbacksRegistered = false
+    private val prefs by lazy { PreferenceManager.getDefaultSharedPreferences(this) }
+    private val isDolbyEnabled: Boolean
+        get() = prefs.getBoolean(PREF_ENABLE, true)
 
     private val isDeviceStateMemoryEnabled: Boolean
-        get() =
-            PreferenceManager.getDefaultSharedPreferences(this)
-                .getBoolean(PREF_DEVICE_STATE_MEMORY, false)
+        get() = prefs.getBoolean(PREF_DEVICE_STATE_MEMORY, false)
 
     private val audioDeviceCallback =
         object : AudioDeviceCallback() {
@@ -40,13 +43,6 @@ class DolbyEffectService : Service() {
 
             override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
                 dlog(TAG, "Devices removed: ${removedDevices.map { it.productName }}")
-                if (isDeviceStateMemoryEnabled) {
-                    removedDevices.forEach { device ->
-                        val key = deviceStateManager.deviceKey(device)
-                        dlog(TAG, "Snapshotting state for removed device: $key")
-                        deviceStateManager.saveSnapshot(key, controller)
-                    }
-                }
                 handleDeviceChange()
             }
         }
@@ -58,62 +54,25 @@ class DolbyEffectService : Service() {
                     configs.any {
                         it.playerState == AudioPlaybackConfiguration.PLAYER_STATE_STARTED
                     }
-                if (isPlaying) {
-                    controller.applySavedState()
+                if (isDolbyEnabled && isPlaying) {
+                    controller.restoreCurrentProfile()
                 }
             }
         }
-
-    override fun onCreate() {
-        super.onCreate()
-
-        val currentDevice = getCurrentOutputDevice()
-        if (currentDevice != null) {
-            previousActiveDevice = currentDevice
-            if (isDeviceStateMemoryEnabled) {
-                val key = deviceStateManager.deviceKey(currentDevice)
-                val restored = deviceStateManager.restoreSnapshot(key, controller)
-                if (!restored) controller.applySavedState()
-            } else {
-                controller.applySavedState()
-            }
-        } else {
-            controller.applySavedState()
-        }
-
-        audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler)
-        audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
-        dlog(TAG, "Dolby effect service created")
-    }
 
     private fun handleDeviceChange() {
+        if (!isDolbyEnabled) return
         val newDevice = getCurrentOutputDevice()
-        val oldDevice = previousActiveDevice
+        val newKey = newDevice?.let(deviceStateManager::deviceKey)
+        val oldKey = previousActiveDevice?.let(deviceStateManager::deviceKey)
+        if (newKey == oldKey) return
+        previousActiveDevice = newDevice
 
-        if (oldDevice != null && isDeviceStateMemoryEnabled) {
-            val oldKey = deviceStateManager.deviceKey(oldDevice)
-            dlog(TAG, "Saving snapshot for previous device: $oldKey")
-            deviceStateManager.saveSnapshot(oldKey, controller)
+        if (isDeviceStateMemoryEnabled) {
+            oldKey?.let { deviceStateManager.saveSnapshot(it, controller) }
+            if (newKey != null && deviceStateManager.restoreSnapshot(newKey, controller)) return
         }
-
-        if (newDevice != null) {
-            if (isDeviceStateMemoryEnabled) {
-                val newKey = deviceStateManager.deviceKey(newDevice)
-                dlog(TAG, "Restoring snapshot for new device: $newKey")
-                val restored = deviceStateManager.restoreSnapshot(newKey, controller)
-                if (!restored) {
-                    dlog(TAG, "First time device, applying saved state as base")
-                    controller.applySavedState()
-                }
-            } else {
-                dlog(TAG, "Device state memory disabled, applying saved state")
-                controller.applySavedState()
-            }
-            previousActiveDevice = newDevice
-        } else {
-            controller.applySavedState()
-            previousActiveDevice = null
-        }
+        controller.restoreCurrentProfile()
     }
 
     private fun getCurrentOutputDevice(): AudioDeviceInfo? {
@@ -142,22 +101,38 @@ class DolbyEffectService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        controller.applySavedState()
+        if (!isDolbyEnabled) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (!callbacksRegistered) {
+            controller.restoreEnabledEffect()
+            previousActiveDevice = getCurrentOutputDevice()
+            val restored = isDeviceStateMemoryEnabled && previousActiveDevice?.let { device ->
+                deviceStateManager.restoreSnapshot(
+                    deviceStateManager.deviceKey(device), controller, restoreEnabled = false,
+                )
+            } == true
+            if (!restored) controller.restoreCurrentProfile()
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, handler)
+            audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
+            callbacksRegistered = true
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        if (isDeviceStateMemoryEnabled) {
-            previousActiveDevice?.let { device ->
-                val key = deviceStateManager.deviceKey(device)
-                deviceStateManager.saveSnapshot(key, controller)
+        if (callbacksRegistered) {
+            audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            audioManager.unregisterAudioPlaybackCallback(playbackCallback)
+            if (isDeviceStateMemoryEnabled) {
+                previousActiveDevice?.let { device ->
+                    deviceStateManager.saveSnapshot(deviceStateManager.deviceKey(device), controller)
+                }
             }
         }
-        audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
-        audioManager.unregisterAudioPlaybackCallback(playbackCallback)
         handler.removeCallbacksAndMessages(null)
-        dlog(TAG, "Dolby effect service destroyed")
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

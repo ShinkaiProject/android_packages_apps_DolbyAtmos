@@ -38,7 +38,6 @@ import co.aospa.dolby.DolbyConstants.Companion.PREF_TREBLE_LEVEL
 import co.aospa.dolby.DolbyConstants.Companion.PREF_VOLUME
 import co.aospa.dolby.DolbyConstants.Companion.dlog
 import co.aospa.dolby.DolbyController
-import co.aospa.dolby.DolbyEffectService
 import co.aospa.dolby.R
 import com.android.settingslib.widget.MainSwitchPreference
 import com.android.settingslib.widget.SettingsBasePreferenceFragment
@@ -168,7 +167,7 @@ class DolbySettingsFragment : SettingsBasePreferenceFragment(), OnPreferenceChan
             PREF_ENABLE -> {
                 val isChecked = newValue as Boolean
                 dlog(TAG, "PREF_ENABLE -> $isChecked")
-                dolbyController.dsOn = isChecked
+                dolbyController.setDsOnAndPersist(isChecked)
                 updateProfileSpecificPrefs()
             }
             PREF_PROFILE -> {
@@ -233,11 +232,7 @@ class DolbySettingsFragment : SettingsBasePreferenceFragment(), OnPreferenceChan
                 dolbyController.setIeqPreset(newValue.toString().toInt())
             }
 
-            PREF_DEVICE_STATE_MEMORY -> {
-                if (newValue as Boolean) {
-                    DolbyEffectService.start(requireContext())
-                }
-            }
+            PREF_DEVICE_STATE_MEMORY -> Unit
 
             else -> return false
         }
